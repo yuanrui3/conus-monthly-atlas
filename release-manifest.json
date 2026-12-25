@@ -626,8 +626,8 @@
     },
     {
       "path": "docs/index.html",
-      "bytes": 38691,
-      "sha256": "78497f7222f9cb3bfc936e46119ea7a94156cf36c29698976b2eee77d2a5753d"
+      "bytes": 39335,
+      "sha256": "2908e00d183c0554931cab5a5af91e045efded3eca948816a23cc11bab5f1796"
     },
     {
       "path": "docs/landcover_detail_loader.js",
