@@ -11,9 +11,8 @@ import datetime as dt
 import hashlib
 import json
 from pathlib import Path
-import statistics
-import urllib.parse
-import urllib.request
+import water_build as wb
+import water_usgs as usgs
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = [("03335500", 2006), ("01646500", 2025)]
@@ -30,43 +29,25 @@ def main():
     stations = {s["id"]: s for s in dataset["stations"]}
     checks = []
     for site, year in CASES:
-        parameters = {"format": "json", "sites": site, "parameterCd": "00060",
-                      "statCd": "00003", "startDT": f"{year}-11-01",
-                      "endDT": f"{year}-11-30", "siteStatus": "all"}
-        url = "https://waterservices.usgs.gov/nwis/dv/?" + urllib.parse.urlencode(parameters)
-        path = args.cache_dir / f"{site}_{year}11.json"
-        if not path.exists():
-            request = urllib.request.Request(url, headers={
-                "User-Agent": "CONUS-November-Atlas-validation/1.0"})
-            with urllib.request.urlopen(request, timeout=45) as response:
-                path.write_bytes(response.read())
-        source = path.read_bytes()
-        series = json.loads(source)["value"]["timeSeries"]
-        matching = [s for s in series if s["name"] == f"USGS:{site}:00060:00003"]
-        if len(matching) != 1:
-            raise ValueError("Expected one unambiguous daily discharge series: " + site)
-        record = matching[0]
-        rows = [v for group in record["values"] for v in group["value"]]
-        dates = [v["dateTime"][:10] for v in rows]
-        expected_dates = [f"{year}-11-{d:02d}" for d in range(1, 31)]
-        values = [float(v["value"]) for v in rows]
-        complete = (sorted(dates) == expected_dates and
-                    all("A" in v["qualifiers"] for v in rows) and
-                    all(v != record["variable"]["noDataValue"] for v in values))
-        if not complete or record["variable"]["unit"]["unitCode"] != "ft3/s":
-            raise ValueError("Expected 30 approved November daily values in ft3/s")
-        daily_mean = statistics.mean(values)
+        requests = []
+        means = usgs.daily(wb.fetch, args.cache_dir, requests, year, 11,
+                           monitoring_location_id="USGS-" + site)
         station = stations["USGS-" + site]
+        if dataset["metadata"]["source"]["statisticsUrl"] == usgs.STATS_URL:
+            daily_mean = means[site, station["seriesId"]]
+        else:
+            # The frozen snapshot uses legacy numeric IDs. Only compare unambiguous sites.
+            (daily_mean,) = [v for (key, _), v in means.items() if key == site]
         published = station["annualMeansCfs"][station["years"].index(year)]
         # These two source monthly values are reported to whole cubic feet/second.
         # Check agreement at that reported precision, not false decimal equality.
         agrees = published is not None and abs(daily_mean - published) <= 0.5
         checks.append({"station": station["id"], "name": station["name"], "year": year,
-                       "month": 11, "approvedDailyCount": len(values),
+                       "month": 11, "approvedDailyCount": 30,
                        "dailyMeanCfs": daily_mean, "publishedMonthlyMeanCfs": published,
                        "absoluteDifferenceCfs": abs(daily_mean - published) if published is not None else None,
-                       "toleranceCfs": 0.5, "passed": agrees, "sourceUrl": url,
-                       "sourceSha256": hashlib.sha256(source).hexdigest()})
+                       "toleranceCfs": 0.5, "passed": agrees, "sourceUrl": requests[0]["url"],
+                       "sourceSha256": requests[0]["sha256"]})
     report = {"generatedAt": dt.datetime.now(dt.timezone.utc).isoformat(),
               "passed": all(c["passed"] for c in checks),
               "datasetSha256": hashlib.sha256(raw_dataset).hexdigest(),

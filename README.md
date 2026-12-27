@@ -37,7 +37,9 @@ The browser loads one month at a time. The 11 additional climate files total app
 
 ### Streamflow and completeness
 
-USGS discharge (parameter 00060) is processed for each station, series, and calendar month. The build uses reported monthly means for the archived November 2006–November 2025 interval. At the ends of the 20-year study period it can form a missing boundary month's mean from approved daily means, requiring every calendar day for the same station and series. The relevant boundary months are January–October 2006 and December 2025.
+USGS discharge (parameter 00060) is processed for each station, series, and calendar month. The bundled snapshot uses reported monthly means for the archived November 2006–November 2025 interval. At the ends of the 20-year study period it forms a missing boundary month's mean from approved daily means, requiring every calendar day for the same station and series. The relevant boundary months are January–October 2006 and December 2025.
+
+New builds use [USGS observation intervals](https://api.waterdata.usgs.gov/statistics/v0/docs) for all months in 2006–2025. They require an approved monthly arithmetic mean of daily mean discharge (00060/00003), exact calendar boundaries and a `sample_count` equal to the number of calendar days. A February with 28 approved days qualifies in 2019 and fails in 2020. Modern series IDs differ from the archived numeric IDs. Rebuild both products together and compare coverage before publishing a refresh.
 
 A station's record has 20 explicit yearly positions. Means use available years with equal weights. Fewer than 20 years is marked partial; conflicting series are omitted for the calendar month. Source zeroes and negative flows can be valid, while missing values remain null. Discharge is a volume per time, not a local measurement of water depth, ice thickness or quality. Consult the water manifest and validation report listed below for the selected month's station counts, series checks, source coverage and comparison with the November release. Do not sum month-specific counts to calculate the number of distinct gauges.
 
@@ -74,13 +76,14 @@ The buildless browser application is in `docs/`. For local use, serve that direc
 | `regional_slope.json.gz`, `regional_slope_metadata.json` | Regional mean slope in degrees, source sampling, calculations and validation |
 | `project_spec.json`, `source_catalog.json` | Project scope, source vintages and evidence limits |
 
-Run from the repository root, replacing cache paths with writable directories outside the checkout. Use the published November products bundled in the repository when rebuilding additional climate months. The water pipeline also needs the verified raw cache from the November build:
+Run from the repository root, replacing cache paths with writable directories outside the checkout. Use the published November products bundled in the repository when rebuilding additional climate months. For a water refresh, start with fresh cache directories and reuse them to resume interrupted requests. Set `USGS_API_KEY` in the environment for higher request limits if available. The November build caches the full monthly responses. The twelve-month build verifies them against the new manifest and checks November 2006, November 2025 and Lafayette’s February 2020 against [daily records](https://api.waterdata.usgs.gov/ogcapi/v1/collections/daily).
 
 ```text
 python -m pip install -r scripts/climate_requirements.txt
 python scripts/climate_all_months.py --cache ../atlas-cache/climate
+python scripts/test_water_usgs.py
 python scripts/water_build.py --cache-dir ../atlas-cache/water-november
-python scripts/water_months_build.py --legacy-cache ../atlas-cache/water-november --cache ../atlas-cache/water-monthly
+python scripts/water_months_build.py --monthly-cache ../atlas-cache/water-november --cache ../atlas-cache/water-monthly
 ```
 
 To reproduce the new environmental layers, see the dependency and cache instructions in [the snow builder](scripts/build_seasonal_snow.py), [the lake-ice builder](scripts/build_seasonal_ice.py) and [the regional-slope builder](scripts/build_regional_slope.py). The snow builder uses `--cache PATH --fetch`; the other two take `--cache PATH`. Recent seasonal input files may be revised; retain the verified source records for the published baseline.

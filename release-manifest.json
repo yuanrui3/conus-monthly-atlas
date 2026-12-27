@@ -26,8 +26,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 14567,
-      "sha256": "43ceb740d8ccdb5406592414d3c969a6da5d5c4ee17ee8ef696072ea662b71fc"
+      "bytes": 15493,
+      "sha256": "c68deef73cb06c2eaa6385b83c5e4ec286f7d660b2cecdd487d3f9e7ad2be726"
     },
     {
       "path": "docs/.nojekyll",
@@ -626,8 +626,8 @@
     },
     {
       "path": "docs/index.html",
-      "bytes": 39335,
-      "sha256": "2908e00d183c0554931cab5a5af91e045efded3eca948816a23cc11bab5f1796"
+      "bytes": 39428,
+      "sha256": "c2db9eff40d72bee0c03212adef3686984a3dfc95d2d16c3832566abbee93da1"
     },
     {
       "path": "docs/landcover_detail_loader.js",
@@ -850,24 +850,34 @@
       "sha256": "ad1b928af4234ab559f89fa3434e47fc7ddf9659efc08300939719449f30d7c0"
     },
     {
+      "path": "scripts/test_water_usgs.py",
+      "bytes": 3966,
+      "sha256": "c2fb0400b79e0fec8b2bdcad830e0e0f4554a0b0dc6ec8b2343a463714938078"
+    },
+    {
       "path": "scripts/verify_atlas.py",
       "bytes": 6319,
       "sha256": "2d7635babf709bd7b8650402f2ef4f455ed404166d9d8ca678517a5f790687ee"
     },
     {
       "path": "scripts/verify_hydrology.py",
-      "bytes": 4302,
-      "sha256": "82eb3ea9ad075b2adf081e8cf4954c14709853dd5894f705447fa1c99046a662"
+      "bytes": 3136,
+      "sha256": "7ab1a7234eff9a326200d8a8eeb59456340de635fc29fa0e25abde1fe57bba1b"
     },
     {
       "path": "scripts/water_build.py",
-      "bytes": 25203,
-      "sha256": "dc56ca9922c636c10f627b989f7deb12f96edf90ec3183c52e6f600fa6eb81f8"
+      "bytes": 23416,
+      "sha256": "4e8e663e2d5986d8626d13057af301bfd3d0246db6309e26f8a35b47fa0c4808"
     },
     {
       "path": "scripts/water_months_build.py",
-      "bytes": 13891,
-      "sha256": "cfb5527e58d842845dbcd58a688242c6c08955cabd50a0eea12f12d7c6d81196"
+      "bytes": 12936,
+      "sha256": "32c23c35cf41518fc1c36f257561e5fc365a2248f67a429788b058d4adc3ccdd"
+    },
+    {
+      "path": "scripts/water_usgs.py",
+      "bytes": 6170,
+      "sha256": "ffdccfaa53f72d7f06ce3b418382061286bacf4b664febd3a5368417af23c975"
     }
   ]
 }

@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import csv
+import os
+import water_usgs as usgs
 import datetime as dt
 import hashlib
-import io
 import json
 import math
 import pathlib
@@ -28,10 +28,10 @@ from collections import Counter, defaultdict
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 YEARS = list(range(2006, 2026))
 CFS_TO_M3S = 0.028316846592
-STATS_URL = "https://waterservices.usgs.gov/nwis/stat/"
-SITE_URL = "https://waterservices.usgs.gov/nwis/site/"
-DOC_URL = "https://waterservices.usgs.gov/docs/statistics/statistics-details/"
-FAQ_URL = "https://waterservices.usgs.gov/docs/statistics/faqs/"
+STATS_URL = usgs.STATS_URL
+SITE_URL = usgs.SITE_URL
+DOC_URL = "https://api.waterdata.usgs.gov/statistics/v0/docs"
+FAQ_URL = "https://waterdata.usgs.gov/statistics-documentation/"
 
 
 def utc_now():
@@ -52,12 +52,12 @@ def digest(data):
 def fetch(url, cache_dir, label, cache_only=False):
     """Cached GET with conservative retry; preserve timestamp and content digest."""
     key = digest(url.encode())[:20]
-    path = cache_dir / (label + "_" + key + ".rdb")
+    path = cache_dir / (label + "_" + key + ".json")
     meta_path = path.with_suffix(".meta.json")
     if path.exists() and meta_path.exists():
         raw = path.read_bytes()
         metadata = json.loads(meta_path.read_text())
-        if digest(raw) != metadata["sha256"]:
+        if metadata["url"] != url or digest(raw) != metadata["sha256"]:
             raise ValueError("Cached response checksum mismatch: " + str(path))
         return raw, metadata
     if cache_only:
@@ -67,16 +67,16 @@ def fetch(url, cache_dir, label, cache_only=False):
         try:
             request = urllib.request.Request(url, headers={
                 "User-Agent": "CONUS-November-Environmental-Atlas/1.0",
-                "Accept": "text/plain",
+                "Accept": "application/json",
+                **({"X-Api-Key": os.environ["USGS_API_KEY"]} if os.getenv("USGS_API_KEY") else {}),
             })
             with urllib.request.urlopen(request, timeout=75) as response:
                 raw = response.read()
                 metadata = {"url": url, "retrievedAt": utc_now(),
                             "bytes": len(raw), "sha256": digest(raw),
                             "httpStatus": response.status}
-            # A server-side HTML error is never treated as valid tabular data.
-            if b"<html" in raw[:500].lower() or b"<!doctype" in raw[:500].lower():
-                raise ValueError("Unexpected HTML response")
+            if json.loads(raw).get("type") != "FeatureCollection":
+                raise ValueError("Unexpected USGS response")
             path.write_bytes(raw)
             json_write(meta_path, metadata, True)
             return raw, metadata
@@ -87,21 +87,6 @@ def fetch(url, cache_dir, label, cache_only=False):
             if attempt < 2:
                 time.sleep(2 ** attempt)
     raise RuntimeError(f"{label}: {last_error}")
-
-
-def rdb_rows(raw):
-    lines = [line for line in raw.decode("utf-8-sig").splitlines()
-             if line and not line.startswith("#")]
-    if not lines:
-        return []
-    if len(lines) < 2:
-        raise ValueError("Incomplete RDB response")
-    # RDB has a column header followed by a type/width row, then data.
-    return list(csv.DictReader(io.StringIO("\n".join([lines[0]] + lines[2:])), delimiter="\t"))
-
-
-def make_url(base, parameters):
-    return base + "?" + urllib.parse.urlencode(parameters, safe=",")
 
 
 def significant(value, digits=7):
@@ -135,22 +120,25 @@ def main():
     excluded = Counter()
     inventory = {}
 
-    def inventory_state(state):
-        url = make_url(SITE_URL, {
-            "format": "rdb", "stateCd": states[state]["abbreviation"],
-            "parameterCd": "00060", "hasDataTypeCd": "dv",
-            "siteOutput": "expanded", "siteStatus": "all", "siteType": "ST",
-            "startDt": "2006-11-01", "endDt": "2025-11-30"})
-        raw, metadata = fetch(url, args.cache_dir, "inventory_" + state, args.cache_only)
-        return state, rdb_rows(raw), metadata
+    ids = usgs.candidate_ids(fetch, args.cache_dir, requests, args.cache_only)
+    groups = [ids[i:i+80] for i in range(0, len(ids), 80)]
+
+    def inventory_batch(group):
+        metadata = []
+        features = usgs.pages(fetch, SITE_URL, {"id": ",".join(group)}, args.cache_dir,
+                              "inventory", metadata, args.cache_only)
+        rows = list(usgs.location_rows(features))
+        if any("USGS-" + row["site_no"] not in group for row in rows):
+            raise ValueError("Unrequested location")
+        return rows, metadata
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, args.workers)) as pool:
-        futures = {pool.submit(inventory_state, state): state for state in sorted(states)}
+        futures = {pool.submit(inventory_batch, group): i for i, group in enumerate(groups)}
         for number, future in enumerate(concurrent.futures.as_completed(futures), 1):
-            state = futures.pop(future)
+            batch = futures.pop(future)
             try:
-                _, rows, metadata = future.result()
-                requests.append(metadata)
+                rows, metadata = future.result()
+                requests.extend(metadata)
                 for row in rows:
                     if row.get("agency_cd") != "USGS" or row.get("site_tp_cd") != "ST":
                         excluded["inventoryNotUSGSStreamST"] += 1
@@ -174,14 +162,11 @@ def main():
                         raise ValueError("Conflicting station metadata: " + key)
                     inventory[key] = row
             except Exception as error:
-                failures.append({"phase": "inventory", "state": state, "error": str(error)})
-            if number % 10 == 0 or number == len(states):
-                print(json.dumps({"phase": "inventory", "completed": number, "states": len(states),
+                failures.append({"phase": "inventory", "batch": batch, "error": str(error)})
+            if number % 10 == 0 or number == len(groups):
+                print(json.dumps({"phase": "inventory", "completed": number, "batches": len(groups),
                                   "candidateStations": len(inventory), "failures": len(failures)}), flush=True)
 
-    # USGS state-filter responses can include Canadian province codes with the
-    # same numeric values as US state FIPS codes. Keep the request inventory
-    # stable for cache reuse, but never publish those records as US stations.
     non_us_candidates = sorted(site for site, row in inventory.items()
                                if row.get("country_cd") != "US")
     eligible_us_count = len(inventory) - len(non_us_candidates)
@@ -195,7 +180,7 @@ def main():
                                                 for r in inventory.values()
                                                 if r.get("country_cd") == "US").items())),
         "exclusions": dict(excluded), "failures": failures,
-        "selectionRule": "Inventory USGS stream sites (exact ST) with daily discharge records overlapping 2006-11-01 to 2025-11-30 through queries for the 48 contiguous states and DC; require valid NAD83/WGS84 decimal coordinates. Publish only records explicitly marked country US. Canadian records with colliding province codes are excluded rather than assigned US state names."}
+        "selectionRule": "USGS stream sites (exact ST) with daily discharge series overlapping 2006–2025 in the contiguous states and DC. Require US country, NAD83 or WGS84 original datum and valid GeoJSON coordinates."}
     json_write(args.cache_dir / "inventory_report.json", inventory_report, True)
     print(json.dumps({"phase": "inventory_done", **inventory_report}), flush=True)
     if args.inventory_only:
@@ -203,8 +188,8 @@ def main():
     if failures:
         raise RuntimeError("Inventory is incomplete; repair failed requests before building national snapshot")
 
-    selected = sorted(inventory)
-    subset_rule = "All state-filter inventory candidates were requested; no sampling. Non-US candidates are excluded from the published station layer."
+    selected = sorted(set(inventory) - set(non_us_candidates))
+    subset_rule = "All eligible inventory candidates were requested; no sampling. Non-US candidates are excluded from the published station layer."
     if args.maximum_stations and len(selected) > args.maximum_stations:
         # Explicit, reproducible state-balanced inventory sample; no data-value selection.
         by_state = defaultdict(list)
@@ -231,18 +216,19 @@ def main():
                        "This is an illustrative geographic subset, not a statistically representative sample of rivers.")
     batches = [selected[i:i + 10] for i in range(0, len(selected), 10)]
     series = defaultdict(lambda: defaultdict(dict))
-    locations = {}
     duplicates = 0
     empty_batches = 0
 
     def statistics_batch(index, sites):
-        url = make_url(STATS_URL, {
-            "format": "rdb", "sites": ",".join(sites), "parameterCd": "00060",
-            "statReportType": "monthly", "statType": "mean",
-            "startDt": "2006-11", "endDt": "2025-11", "missingData": "off"})
-        raw, metadata = fetch(url, args.cache_dir, f"monthly_{index:04d}", args.cache_only)
-        return rdb_rows(raw), metadata
+        metadata = []
+        params = dict(monitoring_location_id=["USGS-" + site for site in sites],
+                      parameter_code="00060", interval_type="M", computation_type="arithmetic_mean",
+                      start_date="2006-01-01", end_date="2025-12-31", page_size=10000)
+        features = usgs.pages(fetch, STATS_URL, params, args.cache_dir, "monthly",
+                              metadata, args.cache_only)
+        return list(usgs.interval_rows(features, sites)), metadata
 
+    completed = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = {pool.submit(statistics_batch, i, sites): (i, sites)
                    for i, sites in enumerate(batches)}
@@ -250,33 +236,19 @@ def main():
             index, sites = futures.pop(future)
             try:
                 rows, metadata = future.result()
-                requests.append(metadata)
+                requests.extend(metadata)
+                completed += 1
                 if not rows:
                     empty_batches += 1
-                for row in rows:
-                    if row.get("parameter_cd") != "00060" or row.get("agency_cd") != "USGS":
-                        raise ValueError("Unexpected parameter or agency in response")
-                    year, month = int(row["year_nu"]), int(row["month_nu"])
+                for site, series_id, year, month, value in rows:
                     if month != 11 or year not in YEARS:
                         continue
-                    site = row["site_no"]
-                    if site not in sites:
-                        raise ValueError("Unrequested site in response: " + site)
-                    try:
-                        value = float(row["mean_va"])
-                    except ValueError:
-                        excluded["blankOrNonnumericNovemberMeans"] += 1
-                        continue
-                    if not math.isfinite(value):
-                        raise ValueError("Nonfinite discharge")
-                    series_id = row["ts_id"]
                     previous = series[site][series_id].get(year)
                     if previous is not None:
                         if previous != value:
                             raise ValueError("Conflicting duplicate monthly means")
                         duplicates += 1
                     series[site][series_id][year] = value
-                    locations[(site, series_id)] = row.get("loc_web_ds", "").strip()
             except Exception as error:
                 failures.append({"phase": "monthly", "batch": index, "sites": sites,
                                  "error": str(error)})
@@ -284,6 +256,8 @@ def main():
                 print(json.dumps({"phase": "monthly", "completed": number, "batches": len(batches),
                                   "stationsWithNovemberValues": len(series), "failures": len(failures)}), flush=True)
 
+    if failures or not series:
+        raise RuntimeError(f"Incomplete monthly acquisition: {failures[:3]}")
     stations = []
     ambiguous = []
     for site in selected:
@@ -295,8 +269,7 @@ def main():
             continue
         # Never merge independent time series at one monitoring location.
         # Exact duplicate annual sequences are harmless; other multi-series cases stay unknown.
-        sequences = {tuple(values.get(year) for year in YEARS) for values in available.values()}
-        if len(sequences) > 1:
+        if usgs.sequence(available, YEARS) is None:
             ambiguous.append({"site": site, "seriesIds": sorted(available)})
             excluded["ambiguousMultipleDischargeSeries"] += 1
             continue
@@ -314,7 +287,7 @@ def main():
             "country": "US",
             "coordinateDatum": row["dec_coord_datum_cd"],
             "seriesId": series_id, "equivalentSeriesIds": sorted(available),
-            "subLocation": locations.get((site, series_id), ""),
+            "subLocation": "",
             "meanDischargeM3s": significant(statistics.mean(converted)),
             "medianDischargeM3s": significant(statistics.median(converted)),
             "sdDischargeM3s": significant(statistics.pstdev(converted)) if len(values) > 1 else None,
@@ -357,8 +330,8 @@ def main():
         "baseline": {"month": 11, "startYear": 2006, "endYear": 2025, "expectedYears": 20},
         "selectionRule": inventory_report["selectionRule"] + " " + subset_rule,
         "method": [
-            "Retrieve USGS monthly mean discharge, parameter 00060, from 2006-11 through 2025-11 with missingData=off; retain November only.",
-            "The USGS service uses approved daily values only and, with missingData=off, suppresses a monthly mean when any daily value is missing.",
+            "Retrieve USGS monthly arithmetic means of daily mean discharge (00060/00003) for 2006–2025 and retain November.",
+            "Require approved intervals spanning the calendar month with sample_count equal to its number of days.",
             "Compute the arithmetic mean and median of available annual November means, giving each available year equal weight. Standard deviation is the population standard deviation of those annual means.",
             "A station represents the full 2006–2025 baseline only when all 20 November monthly means are available. Partial records keep absent years as null; missing years are never imputed.",
             "Independent discharge series at one station are not combined. Stations with conflicting annual sequences across multiple series are excluded and reported in the manifest.",
@@ -376,7 +349,6 @@ def main():
             "Regulated streamgages are included. Recorded discharge can reflect reservoir releases, diversions, pumping, and other upstream operations; it is not a natural-runoff-only climatology.",
             "Monthly means suppress day-to-day extremes; annual November variability describes variation among monthly means rather than within-month floods or drought events.",
             "USGS decimal coordinate datums NAD83 or WGS84 are retained as reported; the national overview does not resolve their metre-scale differences. Coordinate accuracy varies by station; decimal digits do not establish metre accuracy.",
-            "Legacy WaterServices is scheduled for retirement on 2027-02-22. This snapshot remains usable, but the downloader will need migration to the modern API for subsequent updates.",
         ],
     }
     dataset = {"schemaVersion": 1, "metadata": metadata, "stations": stations}
@@ -394,8 +366,8 @@ def main():
         "meansReproduceFromSource": all(math.isclose(s["meanDischargeM3s"], statistics.mean(v * CFS_TO_M3S for v in s["annualMeansCfs"] if v is not None), rel_tol=1e-6, abs_tol=1e-9) for s in stations),
         "mediansWithinObservedMonthlyMeanRange": all(s["minAnnualMeanM3s"] <= s["medianDischargeM3s"] <= s["maxAnnualMeanM3s"] for s in stations),
         "noRequestFailures": not failures,
-        "all49JurisdictionsInventoried": len([r for r in requests if "/site/" in r["url"]]) == 49,
-        "allRequestedStationBatchesCompleted": len([r for r in requests if "/stat/" in r["url"]]) == len(batches),
+        "all49JurisdictionsInventoried": {r["state_cd"] for r in inventory.values() if r["country_cd"] == "US"} == set(states),
+        "allRequestedStationBatchesCompleted": completed == len(batches),
     }
     validation = {"generatedAt": utc_now(), "passed": all(checks.values()), "checks": checks,
                   "inputResponseCount": len(requests), "cacheOnlyBuild": args.cache_only,
